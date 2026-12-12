@@ -1,0 +1,212 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>SDR 雨況監測</title>
+<meta name="theme-color" content="#0f3b57">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Noto+Sans+TC:wght@400;700;900&display=swap" rel="stylesheet">
+<style>
+:root{color-scheme:light dark;--bg:light-dark(#f4f7f9,#0b1418);--card:light-dark(#fff,#13222a);--ink:light-dark(#10202a,#e6eef2);--mute:light-dark(#5b6b74,#93a5ae);--line:light-dark(#dfe6ea,#22343d);--hero:#3d4f58;--acc:#ffb020}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.5 "Noto Sans TC",system-ui,sans-serif}
+@media (prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}
+.hero{background:var(--hero);color:#fff;padding:22px 18px 28px;transition:background .4s}
+.hero.rain{--hero:#0f3b57;background:#0f3b57}.hero.humid{background:#2f5d62}.hero.dry{background:#9a6b2f}.hero.unknown{background:#3d4f58}
+.top{display:flex;justify-content:space-between;align-items:center;gap:8px;max-width:720px;margin:auto;font-size:14px;opacity:.9}
+.dot{display:inline-block;width:9px;height:9px;border-radius:50%;background:#aaa;margin-right:6px}
+.dot.on{background:#5ee28a}.dot.off{background:#ff6b5b}
+.big{max-width:720px;margin:18px auto 0}
+.big h1{font-size:clamp(40px,12vw,64px);line-height:1.05;margin:0;font-weight:900}
+.big p{margin:8px 0 0;font-size:17px;opacity:.92}
+.nums{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px;max-width:720px;margin:22px auto 0}
+.nums div{background:rgba(255,255,255,.12);border-radius:14px;padding:12px 14px}
+.nums b{display:block;font-size:clamp(30px,9vw,44px);line-height:1.1}
+.nums span{font-size:14px;opacity:.85}
+main{max-width:720px;margin:auto;padding:16px}
+section{background:var(--card);border:1px solid var(--line);border-radius:16px;padding:16px;margin-bottom:14px}
+h2{font-size:17px;margin:0 0 10px}
+.row{display:flex;justify-content:space-between;padding:7px 0;border-top:1px solid var(--line);font-size:15px}
+.row:first-of-type{border-top:0}.row span{color:var(--mute)}
+svg{display:block;width:100%;height:170px}
+.note{color:var(--mute);font-size:13px;margin:8px 0 0}
+label{display:block;font-size:14px;color:var(--mute);margin:10px 0 4px}
+input{width:100%;font:16px inherit;padding:11px 12px;border-radius:10px;border:1px solid var(--line);background:var(--bg);color:var(--ink)}
+button{font:700 16px inherit;min-height:44px;padding:0 18px;border-radius:10px;border:0;background:#0f3b57;color:#fff;margin-top:14px;cursor:pointer}
+button:focus-visible,input:focus-visible{outline:3px solid var(--acc);outline-offset:2px}
+details summary{cursor:pointer;font-weight:700;min-height:32px}
+#msg{font-size:14px;margin-top:8px;color:var(--mute)}
+</style>
+</head>
+<body>
+<header class="hero unknown" id="hero">
+  <div class="top"><div><span class="dot" id="dot"></span><span id="conn">尚未連線</span></div><div id="ago">—</div></div>
+  <div class="big"><h1 id="state">等待資料</h1><p id="advice">請先在下方「連線設定」填入主題前綴。</p></div>
+  <div class="nums">
+    <div><b id="h">--</b><span>濕度 %</span></div>
+    <div><b id="t">--</b><span>溫度 °C</span></div>
+  </div>
+</header>
+
+<main>
+  <section>
+    <h2>最近 60 分鐘濕度</h2>
+    <svg id="chart" role="img" aria-label="濕度趨勢圖"></svg>
+    <p class="note">虛線是下雨判斷的最低濕度 80%</p>
+  </section>
+
+  <section>
+    <h2>判斷依據</h2>
+    <div class="row"><span>10 分鐘濕度變化</span><b id="r10">--</b></div>
+    <div class="row"><span>30 分鐘濕度變化</span><b id="r30">--</b></div>
+    <div class="row"><span>30 分鐘降溫</span><b id="d30">--</b></div>
+    <div class="row"><span>下雨分數（≥3 判定下雨）</span><b id="score">--</b></div>
+    <div class="row"><span>XIAO 狀態</span><b id="dev">--</b></div>
+    <div class="row"><span>Wi-Fi 訊號</span><b id="rssi">--</b></div>
+  </section>
+
+  <section>
+    <details id="cfg">
+      <summary>連線設定</summary>
+      <form id="form">
+        <label for="host">MQTT 主機</label>
+        <input id="host" value="broker.emqx.io" autocomplete="off">
+        <label for="port">WebSocket 連接埠</label>
+        <input id="port" inputmode="numeric" value="8884">
+        <label for="user">帳號（公共伺服器留空）</label>
+        <input id="user" autocomplete="username">
+        <label for="pass">密碼（公共伺服器留空）</label>
+        <input id="pass" type="password" autocomplete="current-password">
+        <label for="prefix">主題前綴（與 config.h 的 TOPIC_PREFIX 相同）</label>
+        <input id="prefix" placeholder="sdr-rain/CHANGE-ME-k8f3q9">
+        <button type="submit">連線並記住</button>
+        <div id="msg"></div>
+      </form>
+      <p class="note">設定只存在這支手機的瀏覽器裡。</p>
+    </details>
+  </section>
+</main>
+
+<script src="https://unpkg.com/mqtt@5.10.1/dist/mqtt.min.js"></script>
+<script>
+{
+const $ = id => document.getElementById(id);
+const KEY = 'xiaoRainCfg';
+const TEXT = {
+  rain:   ['正在下雨', '快把 SDR 收進來！'],
+  humid:  ['濕度偏高', '目前沒判定下雨，留意天氣變化。'],
+  dry:    ['沒有下雨', 'SDR 可以放在外面。'],
+  unknown:['感測器異常', '讀不到 DHT11，請檢查接線。']
+};
+let client = null, last = null, lastAt = 0, online = null;
+
+function load() {
+  try { return JSON.parse(localStorage.getItem(KEY)) || {}; } catch (e) { return {}; }
+}
+function save(c) { try { localStorage.setItem(KEY, JSON.stringify(c)); } catch (e) {} }
+
+function fmt(v, unit, sign) {
+  if (typeof v !== 'number') return '--';
+  return (sign && v > 0 ? '+' : '') + v.toFixed(1) + unit;
+}
+
+function render() {
+  const d = last;
+  if (!d) return;
+  const st = TEXT[d.state] ? d.state : 'unknown';
+  $('hero').className = 'hero ' + st;
+  $('state').textContent = TEXT[st][0];
+  $('advice').textContent = TEXT[st][1];
+  $('h').textContent = typeof d.h === 'number' ? Math.round(d.h) : '--';
+  $('t').textContent = typeof d.t === 'number' ? d.t.toFixed(1) : '--';
+  $('r10').textContent = fmt(d.rise10, '%', true);
+  $('r30').textContent = fmt(d.rise30, '%', true);
+  $('d30').textContent = fmt(d.drop30, '°C');
+  $('score').textContent = typeof d.score === 'number' ? d.score : '--';
+  $('rssi').textContent = typeof d.rssi === 'number' ? d.rssi + ' dBm' : '--';
+  draw();
+}
+
+function draw() {
+  const svg = $('chart'), w = svg.clientWidth || 300, h = 170, pad = 26;
+  const hist = (last && Array.isArray(last.hist)) ? last.hist.filter(n => typeof n === 'number') : [];
+  if (hist.length < 2) {
+    svg.innerHTML = `<text x="${w/2}" y="${h/2}" text-anchor="middle" fill="currentColor" opacity=".6" font-size="14">累積資料中（每分鐘一筆）</text>`;
+    return;
+  }
+  const lo = Math.min(40, ...hist), hi = 100;
+  const x = i => pad + (w - pad - 6) * i / (hist.length - 1);
+  const y = v => 8 + (h - 30) * (1 - (v - lo) / (hi - lo));
+  const pts = hist.map((v, i) => x(i).toFixed(1) + ',' + y(v).toFixed(1)).join(' ');
+  const grid = [lo, Math.round((lo + hi) / 2), hi].map(v =>
+    `<text x="0" y="${y(v) + 4}" font-size="12" fill="currentColor" opacity=".6">${v}</text>`).join('');
+  svg.innerHTML = grid +
+    `<line x1="${pad}" x2="${w}" y1="${y(80)}" y2="${y(80)}" stroke="#ffb020" stroke-dasharray="5 4"/>` +
+    `<polyline points="${pad},${h - 22} ${pts} ${x(hist.length - 1)},${h - 22}" fill="#2a8fc0" opacity=".18"/>` +
+    `<polyline points="${pts}" fill="none" stroke="#2a8fc0" stroke-width="2.5" stroke-linejoin="round"/>` +
+    `<text x="${pad}" y="${h - 4}" font-size="12" fill="currentColor" opacity=".6">${hist.length} 分鐘前</text>` +
+    `<text x="${w - 4}" y="${h - 4}" font-size="12" fill="currentColor" opacity=".6" text-anchor="end">現在</text>`;
+}
+const ro = new ResizeObserver(draw); ro.observe($('chart'));
+
+function tick() {
+  if (!lastAt) return;
+  const s = Math.round((Date.now() - lastAt) / 1000);
+  $('ago').textContent = s < 60 ? s + ' 秒前更新' : Math.round(s / 60) + ' 分鐘前更新';
+  $('dev').textContent = online === false ? '離線' : (s > 120 ? '超過 2 分鐘沒更新' : '正常');
+}
+setInterval(tick, 1000);
+
+function setConn(text, ok) {
+  $('conn').textContent = text;
+  $('dot').className = 'dot ' + (ok === true ? 'on' : ok === false ? 'off' : '');
+}
+
+function connect(c) {
+  if (!c.host || !c.prefix) { $('cfg').open = true; return; }
+  if (typeof mqtt === 'undefined') { setConn('程式庫載入失敗', false); return; }
+  if (client) client.end(true);
+  setConn('連線中…');
+  const url = `wss://${c.host}:${c.port || 8884}/mqtt`;
+  client = mqtt.connect(url, {
+    username: c.user || undefined, password: c.pass || undefined,
+    clientId: 'phone-' + Math.random().toString(16).slice(2, 10),
+    reconnectPeriod: 5000, connectTimeout: 10000
+  });
+  const pre = c.prefix;
+  client.on('connect', () => {
+    setConn('已連線', true); $('msg').textContent = '連線成功';
+    client.subscribe([pre + '/dht', pre + '/status']);
+  });
+  client.on('reconnect', () => setConn('重新連線中…'));
+  client.on('close', () => setConn('已斷線', false));
+  client.on('error', e => { $('msg').textContent = '錯誤：' + e.message; });
+  client.on('message', (topic, payload) => {
+    const txt = payload.toString();
+    if (topic.endsWith('/status')) { online = txt === 'online'; tick(); return; }
+    try {
+      last = JSON.parse(txt);
+      lastAt = typeof last.ts === 'number' ? last.ts * 1000 : Date.now();
+      online = true;
+      render(); tick();
+    } catch (e) { /* 忽略格式錯誤 */ }
+  });
+}
+
+const cfg = load();
+for (const k of ['host', 'port', 'user', 'pass', 'prefix']) if (cfg[k]) $(k).value = cfg[k];
+$('form').addEventListener('submit', e => {
+  e.preventDefault();
+  const c = {};
+  for (const k of ['host', 'port', 'user', 'pass', 'prefix']) c[k] = $(k).value.trim();
+  save(c); connect(c);
+});
+connect(cfg);
+document.addEventListener('visibilitychange', () => {
+  if (!document.hidden && client && !client.connected) client.reconnect();
+});
+}
+</script>
+</body>
+</html>
